@@ -1,11 +1,19 @@
+# Primaerer Betriebszweig ist der native Betrieb im Debian-LXC via systemd
+# (Python 3.13 im venv, siehe deploy/README.md). Diese Compose-Datei ist nur
+# die Alternative.
 services:
   docling-proxy:
     build: .
     container_name: docling-proxy
-    ports:
-      - "5001:5001"
+    restart: unless-stopped
+    env_file: .env
     environment:
       - PYTHONUNBUFFERED=1
-      - GWDG_API_URL=https://chat-ai.academiccloud.de/v1/documents/convert
-      - GWDG_API_KEY=${GWDG_API_KEY}
-    restart: unless-stopped
+      # Nur die im Container abweichende Bindung. Alle fachlichen Werte
+      # (URL, Key, Timeout, Log-Level) kommen aus .env; sie hier erneut zu
+      # setzen wuerde einen dort abweichend eingetragenen Wert stillschweigend
+      # ueberschreiben.
+      - HOST=0.0.0.0
+    ports:
+      # Nur Loopback: der Dienst hat keine eigene Authentifizierung.
+      - "127.0.0.1:5001:5001"

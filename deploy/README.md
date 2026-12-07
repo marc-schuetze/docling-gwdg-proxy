@@ -19,7 +19,7 @@ Open WebUI auf Port 8080. Port 5001 bleibt für den Proxy.
 
 ```bash
 # 1. Repository nach /opt klonen (Default-Branch enthaelt die Patches nach Merge;
-#    vor dem Merge stattdessen --branch clean/lxc108-native angeben)
+#    vor dem Merge stattdessen --branch fix/lxc108-native angeben)
 git clone https://github.com/Edukarl/docling-gwdg-proxy.git /opt/docling-gwdg-proxy
 
 # 2. Systemnutzer ohne Login-Shell

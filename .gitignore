@@ -1,3 +1,11 @@
 .env
-*/__pychache__/__pycache__/
+.env.*
+sample.env.*
+__pycache__/
+*/__pycache__/
 *.pyc
+*.pyo
+venv/
+.venv/
+*.egg-info/
+.pytest_cache/

@@ -1,0 +1,37 @@
+[Unit]
+Description=Docling GWDG Proxy (Open WebUI zu GWDG Docling API)
+Documentation=https://github.com/Edukarl/docling-gwdg-proxy
+# Erst starten, wenn das Netz steht - der Dienst ruft eine externe HTTPS-API.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=docling
+Group=docling
+WorkingDirectory=/opt/docling-gwdg-proxy/app
+# Key und URL stehen ausschliesslich in dieser Datei (chmod 600, Besitzer docling).
+EnvironmentFile=/opt/docling-gwdg-proxy/.env
+# Bindung an Loopback: der Dienst hat keine eigene Authentifizierung.
+ExecStart=/opt/docling-gwdg-proxy/venv/bin/uvicorn proxy:app --host 127.0.0.1 --port 5001
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+# Gehaerteter Betrieb: kein Schreibzugriff ausserhalb des Projektverzeichnisses.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/docling-gwdg-proxy
+ProtectKernelLogs=yes
+# Nur IPv4/IPv6-Sockets - keine Unix-Socket-Ausbrueche zur Laufzeit.
+RestrictAddressFamilies=AF_INET AF_INET6
+# Keine Geraetedateien, keine Kernel-Parameter, kein Control-Group-Zugriff.
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -27,109 +27,200 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 """
+import logging
 import os
-import httpx
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
-from fastapi.responses import JSONResponse
-from typing import Optional
+from typing import Dict, List, Optional
 
-GWDG_API_URL = os.getenv("GWDG_API_URL", "https://chat-ai.academiccloud.de/v1/documents/convert")
-GWDG_API_KEY = os.getenv("GWDG_API_ KEY", "")
+import httpx
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
+
+# FIX 2: Der Default zeigte auf /v1/documents/convert ohne /file. GWDG stellt die
+# Dateikonvertierung ausschliesslich unter /v1/documents/convert/file bereit.
+GWDG_API_URL = os.getenv(
+    "GWDG_API_URL",
+    "https://chat-ai.academiccloud.de/v1/documents/convert/file",
+)
+
+# FIX 1: Im Original stand "GWDG_API_ KEY" - mit Leerzeichen im Namen. Der Key
+# wurde dadurch nie gelesen und jede Konvertierung endete mit HTTP 500.
+GWDG_API_KEY = os.getenv("GWDG_API_KEY", "")
+
+
+def _int_env(name: str, default: int) -> int:
+    """Liest eine Ganzzahl aus der Umgebung und faellt bei Unsinn auf den Default zurueck."""
+    raw = os.getenv(name)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        logging.getLogger("docling-gwdg-proxy").warning(
+            "Ungueltiger Wert fuer %s (%r), verwende Default %s", name, raw, default
+        )
+        return default
+
+
+GWDG_TIMEOUT = _int_env("GWDG_TIMEOUT", 180)
+
+logging.basicConfig(
+    level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+log = logging.getLogger("docling-gwdg-proxy")
 
 if not GWDG_API_KEY:
-    print("WARNING: GWDG_API_KEY not set")
+    log.warning("GWDG_API_KEY not set - conversions will fail with HTTP 500")
 
-app = FastAPI(title="Docling GWDG Proxy")
+app = FastAPI(title="Docling GWDG Proxy", version="0.2.0")
 
 
 @app.get("/health")
-async def health():
+async def health() -> Dict[str, str]:
+    """Liveness-Check ohne Abhaengigkeit von der GWDG-API."""
     return {"status": "ok"}
 
 
 @app.post("/v1/convert/file")
 async def convert_file(
-    files: UploadFile = File(...),
+    files: List[UploadFile] = File(...),
     image_export_mode: Optional[str] = Form(None),
-    do_picture_description: Optional[str] = Form(None),
-    picture_description_api: Optional[str] = Form(None),
+    include_images: Optional[str] = Form(None),
+    pdf_backend: Optional[str] = Form(None),
     do_ocr: Optional[str] = Form(None),
     force_ocr: Optional[str] = Form(None),
-    pdf_backend: Optional[str] = Form(None),
+    do_formula_enrichment: Optional[str] = Form(None),
+    do_code_enrichment: Optional[str] = Form(None),
+    code_formula_preset: Optional[str] = Form(None),
     table_mode: Optional[str] = Form(None),
     pipeline: Optional[str] = Form(None),
-):
+    do_picture_description: Optional[str] = Form(None),
+    picture_description_api: Optional[str] = Form(None),
+) -> JSONResponse:
+    """Nimmt eine Datei im docling-serve-Format an und konvertiert sie ueber die GWDG-API."""
     if not GWDG_API_KEY:
         raise HTTPException(status_code=500, detail="GWDG_API_KEY not configured")
-    
-    print(f"\n📥 Received: {files.filename} ({files.content_type})")
-    
+
+    # Optionale Formularfelder werden nur weitergereicht, wenn sie gesetzt sind.
+    # Ein response_type-Parameter existiert bei GWDG nicht und entfaellt daher.
+    forwarded: Dict[str, Optional[str]] = {
+        "image_export_mode": image_export_mode,
+        "include_images": include_images,
+        "pdf_backend": pdf_backend,
+        "do_ocr": do_ocr,
+        "force_ocr": force_ocr,
+        "do_formula_enrichment": do_formula_enrichment,
+        "do_code_enrichment": do_code_enrichment,
+        "code_formula_preset": code_formula_preset,
+        "table_mode": table_mode,
+        "pipeline": pipeline,
+        "do_picture_description": do_picture_description,
+        "picture_description_api": picture_description_api,
+    }
+    data = {key: value for key, value in forwarded.items() if value is not None}
+
+    # FIX 4: Im Original hiess das Multipart-Feld "document". GWDG/docling-serve
+    # erwartet "files" - sonst findet die Gegenstelle keine Datei.
+    uploads: List[tuple] = []
+    for upload in files:
+        content = await upload.read()
+        if not content:
+            raise HTTPException(
+                status_code=400, detail=f"Empty file: {upload.filename}"
+            )
+        uploads.append(
+            (
+                "files",
+                (
+                    upload.filename,
+                    content,
+                    upload.content_type or "application/octet-stream",
+                ),
+            )
+        )
+        log.info("Received %s (%s bytes)", upload.filename, len(content))
+
+    headers = {
+        "Authorization": f"Bearer {GWDG_API_KEY}",
+        "accept": "application/json",
+    }
+
+    log.info("Forwarding %s file(s) to GWDG", len(uploads))
+
     try:
-        file_content = await files.read()
-        print(f"   Size: {len(file_content)} bytes")
-        
-        gwdg_files = {
-            'document': (files.filename, file_content, files.content_type)
-        }
-        
-        params = {'response_type': 'markdown'}
-        headers = {
-            'Authorization': f'Bearer {GWDG_API_KEY}',
-            'accept': 'application/json'
-        }
-        
-        print(f"🚀 Forwarding to GWDG...")
-        
-        async with httpx.AsyncClient(timeout=180.0) as client:
+        async with httpx.AsyncClient(timeout=GWDG_TIMEOUT) as client:
             response = await client.post(
                 GWDG_API_URL,
-                files=gwdg_files,
-                params=params,
-                headers=headers
+                files=uploads,
+                data=data or None,
+                headers=headers,
             )
             response.raise_for_status()
-            gwdg_data = response.json()
-        
-        print(f"✅ Success")
-        
-        docling_response = {
-            "document": {
-                "md_content": gwdg_data.get("markdown", ""),
-                "json_content": {},
-                "html_content": "",
-                "text_content": "",
-                "doctags_content": ""
-            },
-            "status": "success",
-            "processing_time": 0.0,
-            "timings": {},
-            "errors": []
-        }
-        
-        return JSONResponse(content=docling_response)
-    
-    except httpx.HTTPStatusError as e:
-        error_msg = f"GWDG API error: {e.response.status_code}"
-        print(f"❌ {error_msg}")
-        raise HTTPException(status_code=e.response.status_code, detail=error_msg)
-    
-    except Exception as e:
-        error_msg = f"Error: {str(e)}"
-        print(f"❌ {error_msg}")
-        raise HTTPException(status_code=500, detail=error_msg)
+            payload = response.json()
+
+    except httpx.HTTPStatusError as exc:
+        body = (exc.response.text or "")[:500]
+        log.error("GWDG API error %s: %s", exc.response.status_code, body)
+        raise HTTPException(
+            status_code=exc.response.status_code,
+            detail=f"GWDG API error {exc.response.status_code}: {body}",
+        ) from exc
+
+    except httpx.RequestError as exc:
+        # Netzwerk-, DNS- oder Timeoutproblem: nicht der Fehler der Gegenstelle.
+        log.error("GWDG API not reachable: %s", exc)
+        raise HTTPException(
+            status_code=502, detail=f"GWDG API not reachable: {exc}"
+        ) from exc
+
+    except Exception as exc:  # noqa: BLE001 - letzte Instanz, Details ins Log
+        log.exception("Unerwarteter Fehler bei der Konvertierung")
+        raise HTTPException(status_code=500, detail=f"Error: {exc}") from exc
+
+    log.info("Conversion succeeded")
+
+    # FIX 3: GWDG liefert das Ergebnis in document.md_content, nicht in einem
+    # flachen Feld "markdown". Ohne diese Anpassung blieb der Text leer.
+    document = payload.get("document") or {}
+    if not isinstance(document, dict):
+        document = {}
+
+    result = {
+        "document": {
+            "filename": document.get("filename") or "",
+            "md_content": document.get("md_content") or "",
+            "json_content": document.get("json_content") or {},
+            "html_content": document.get("html_content") or "",
+            "text_content": document.get("text_content") or "",
+            "doctags_content": document.get("doctags_content") or "",
+        },
+        "status": payload.get("status", "success"),
+        "processing_time": payload.get("processing_time", 0.0),
+        "timings": payload.get("timings") or {},
+        "errors": payload.get("errors") or [],
+        "confidence": payload.get("confidence") or {},
+    }
+    return JSONResponse(content=result)
 
 
 @app.get("/")
-async def root():
+async def root() -> Dict[str, object]:
+    """Selbstauskunft des Dienstes inklusive Ziel-Endpunkt."""
     return {
         "name": "Docling GWDG Proxy",
+        "version": app.version,
         "status": "ready",
-        "gwdg_configured": bool(GWDG_API_KEY)
+        "gwdg_configured": bool(GWDG_API_KEY),
+        "upstream": GWDG_API_URL,
     }
 
 
 if __name__ == "__main__":
     import uvicorn
-    print(f"Starting Docling GWDG Proxy")
-    print(f"GWDG API Key: {'configured' if GWDG_API_KEY else 'missing'}")
-    uvicorn.run("proxy:app", host="0.0.0.0", port=5001, reload=True)
+
+    # Default bewusst Loopback: der Dienst hat keine eigene Authentifizierung.
+    # Im Containerbetrieb wird HOST ueber die Umgebung auf 0.0.0.0 gesetzt.
+    host = os.getenv("HOST", "127.0.0.1")
+    port = _int_env("PORT", 5001)
+    log.info("Starting on %s:%s (upstream=%s)", host, port, GWDG_API_URL)
+    uvicorn.run("proxy:app", host=host, port=port)
